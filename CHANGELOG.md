@@ -15,3 +15,8 @@ All notable changes to this project will be documented in this file.
 
 - Converted the transform implementation to TypeScript and built output under `dist/`.
 - Added Vitest coverage for section placement, imported function indices, root entrypoints, and feature-specific transform entrypoints.
+
+### Stage 3
+
+- Added basic `as-test` coverage for AssemblyScript-facing imports and runtime semantics.
+- Added release metadata, license, and packaging cleanup for npm publishing.
