@@ -10,3 +10,8 @@ All notable changes to this project will be documented in this file.
 - Added root and feature-specific branch hinting imports.
 - Added a root umbrella transform and a feature-scoped branch-hinting transform.
 - Implemented wasm custom section emission for `metadata.code.branch_hint`.
+
+### Stage 2
+
+- Converted the transform implementation to TypeScript and built output under `dist/`.
+- Added Vitest coverage for section placement, imported function indices, root entrypoints, and feature-specific transform entrypoints.
