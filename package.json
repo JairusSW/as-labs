@@ -1,0 +1,55 @@
+{
+  "name": "as-labs",
+  "version": "0.1.0",
+  "description": "Experimental AssemblyScript APIs and transforms",
+  "type": "module",
+  "main": "./dist/transform/index.js",
+  "types": "./index.ts",
+  "homepage": "https://github.com/JairusSW/as-extensions",
+  "bugs": {
+    "url": "https://github.com/JairusSW/as-extensions/issues"
+  },
+  "funding": "https://github.com/sponsors/JairusSW",
+  "keywords": [
+    "assemblyscript",
+    "webassembly",
+    "wasm",
+    "transform",
+    "experimental",
+    "branch-hinting"
+  ],
+  "files": [
+    "branch-hinting",
+    "dist",
+    "transform",
+    "index.ts",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test:unit": "vitest run test/branch-hints.test.js",
+    "test:as": "ast test",
+    "test": "npm run build && npm run test:unit && npm run test:as",
+    "release:check": "npm run test && npm pack --dry-run",
+    "prepublishOnly": "npm run test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/JairusSW/as-extensions.git"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@webassemblyjs/ast": "^1.14.1",
+    "@webassemblyjs/wasm-parser": "^1.14.1",
+    "assemblyscript": "^0.28.12"
+  },
+  "devDependencies": {
+    "@assemblyscript/wasi-shim": "^0.1.0",
+    "as-test": "^1.0.7",
+    "typescript": "^6.0.2",
+    "vitest": "^4.1.2",
+    "wabt": "^1.0.39"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "main": "../dist/branch-hinting/transform/index.js",
+  "type": "module",
+  "types": "./index.ts"
+}
