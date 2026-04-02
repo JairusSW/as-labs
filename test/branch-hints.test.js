@@ -4,7 +4,7 @@ import asc from "assemblyscript/dist/asc.js";
 import LabsTransform from "../dist/transform/index.js";
 import BranchHintTransform from "../dist/branch-hinting/transform/index.js";
 
-async function compile(source, TransformEntry = LabsTransform) {
+async function compile(source, TransformEntry = LabsTransform, extraArgs = []) {
   const files = {
     "input.ts": source,
     "index.ts": await readFile(
@@ -17,7 +17,7 @@ async function compile(source, TransformEntry = LabsTransform) {
     ),
   };
   const output = {};
-  const result = await asc.main(["input.ts", "--outFile", "out.wasm"], {
+  const result = await asc.main(["input.ts", "--outFile", "out.wasm", ...extraArgs], {
     readFile(name) {
       return Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
     },
@@ -35,6 +35,42 @@ async function compile(source, TransformEntry = LabsTransform) {
   }
 
   return output["out.wasm"];
+}
+
+async function compileWithText(source, TransformEntry = LabsTransform) {
+  const files = {
+    "input.ts": source,
+    "index.ts": await readFile(
+      new URL("../index.ts", import.meta.url),
+      "utf8",
+    ),
+    "branch-hinting/index.ts": await readFile(
+      new URL("../branch-hinting/index.ts", import.meta.url),
+      "utf8",
+    ),
+  };
+  const output = {};
+  const result = await asc.main(["input.ts", "--outFile", "out.wasm", "--textFile", "out.wat"], {
+    readFile(name) {
+      return Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
+    },
+    writeFile(name, contents) {
+      output[name] = contents;
+    },
+    listFiles() {
+      return [];
+    },
+    transforms: [TransformEntry],
+  });
+
+  if (result.error) {
+    throw new Error(result.stderr.toString());
+  }
+
+  return {
+    wasm: output["out.wasm"],
+    wat: output["out.wat"].toString(),
+  };
 }
 
 function readU32(bytes, offset) {
@@ -137,6 +173,26 @@ function decodeBranchHints(bytes) {
   return functions;
 }
 
+function collectCodeBodyStarts(bytes) {
+  const sections = parseSections(bytes);
+  const codeSection = sections.find((section) => section.id === 10);
+  if (!codeSection) return [];
+
+  let offset = codeSection.payloadOffset;
+  const functionCount = readU32(bytes, offset);
+  offset = functionCount.nextOffset;
+  const starts = [];
+
+  for (let i = 0; i < functionCount.value; i++) {
+    const bodySize = readU32(bytes, offset);
+    offset = bodySize.nextOffset;
+    starts.push(offset);
+    offset += bodySize.value;
+  }
+
+  return starts;
+}
+
 describe("branch hint transform", () => {
   it("inserts the custom section before the code section", async () => {
     const wasm = await compile(`
@@ -230,5 +286,46 @@ describe("branch hint transform", () => {
         hints: [{ instructionOffset: 6, reserved: 1, value: 1 }],
       },
     ]);
+  });
+
+  it("erases likely and unlikely wrappers from emitted code", async () => {
+    const { wat } = await compileWithText(`
+      import { likely, unlikely } from "./branch-hinting";
+
+      export function test(n: i32): i32 {
+        if (likely(n > 0)) return 1;
+        if (unlikely(n < 0)) return -1;
+        return 0;
+      }
+    `, BranchHintTransform);
+
+    expect(wat).not.toContain("likely");
+    expect(wat).not.toContain("unlikely");
+    expect(wat).toContain("if");
+  });
+
+  it("encodes hints in spec order and points at if/br_if opcodes", async () => {
+    const wasm = await compile(`
+      import { likely, unlikely } from "./branch-hinting";
+
+      export function test(n: i32): i32 {
+        if (likely(n > 10)) return 10;
+        if (unlikely(n < 0)) return -1;
+        return 0;
+      }
+    `, BranchHintTransform);
+
+    const decoded = decodeBranchHints(wasm);
+    const bodyStarts = collectCodeBodyStarts(wasm);
+
+    expect(decoded).toHaveLength(1);
+    expect(decoded[0].functionIndex).toBe(0);
+    expect(decoded[0].hints[0].instructionOffset).toBeLessThan(decoded[0].hints[1].instructionOffset);
+
+    for (const hint of decoded[0].hints) {
+      expect(hint.reserved).toBe(1);
+      const opcode = wasm[bodyStarts[0] + hint.instructionOffset];
+      expect([0x04, 0x0d]).toContain(opcode);
+    }
   });
 });

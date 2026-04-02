@@ -29,6 +29,7 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "bench:branch-hinting": "node branch-hinting/bench/run.mjs",
     "test:unit": "vitest run test/branch-hints.test.js",
     "test:as": "ast test",
     "test": "npm run build && npm run test:unit && npm run test:as",

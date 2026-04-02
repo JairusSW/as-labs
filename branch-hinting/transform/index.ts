@@ -1,4 +1,4 @@
-import { decode } from "@webassemblyjs/wasm-parser";
+import binaryen from "assemblyscript/lib/binaryen.js";
 import {
   CallExpression,
   FunctionDeclaration,
@@ -8,44 +8,18 @@ import {
   NodeKind,
   ParenthesizedExpression,
   SourceKind,
-  getFunctionName,
 } from "assemblyscript/dist/assemblyscript.js";
 import type {
   Expression,
   Program,
   Source,
 } from "assemblyscript/dist/assemblyscript.js";
-import type binaryen from "assemblyscript/lib/binaryen.js";
 import { Transform } from "assemblyscript/dist/transform.js";
-
-const CUSTOM_SECTION_NAME = "metadata.code.branch_hint";
 
 type HintValue = 0 | 1;
 
 type HintRecord = {
   value: HintValue;
-};
-
-type ResolvedHint = {
-  offset: number;
-  value: HintValue;
-};
-
-type FunctionHintGroup = {
-  functionIndex: number;
-  hints: ResolvedHint[];
-};
-
-type SectionInfo = {
-  id: number;
-  start: number;
-  payloadOffset: number;
-  end: number;
-};
-
-type U32 = {
-  value: number;
-  nextOffset: number;
 };
 
 type BranchHintCall = {
@@ -58,11 +32,14 @@ type BinaryWithSourceMap = {
   sourceMap?: Uint8Array | string | null;
 };
 
-type BinaryEmitter = (...args: unknown[]) => BinaryWithSourceMap;
+type BinaryEmitterResult = Uint8Array | BinaryWithSourceMap;
+type BinaryEmitter = (...args: unknown[]) => BinaryEmitterResult;
 
 type ConditionalStatement = {
   condition: Expression;
 };
+
+const ANNOTATION_NAME = "@metadata.code.branch_hint";
 
 export default class BranchHintTransform extends Transform {
   private functionHintsByDeclaration = new Map<
@@ -94,13 +71,18 @@ export default class BranchHintTransform extends Transform {
 
     const originalEmitBinary = module.emitBinary.bind(module) as BinaryEmitter;
     module.emitBinary = ((...args: unknown[]) => {
-      const result = originalEmitBinary(...args);
-      result.binary = injectBranchHints(
-        result.binary,
-        module,
-        this.functionHintsByInternalName,
-      );
-      return result;
+      const text = module.emitText();
+      const annotatedText = annotateModuleText(text, this.functionHintsByInternalName);
+      if (annotatedText === text) {
+        return originalEmitBinary(...args);
+      }
+
+      const annotatedModule = binaryen.parseText(annotatedText);
+      try {
+        return (annotatedModule.emitBinary as BinaryEmitter)(...args);
+      } finally {
+        annotatedModule.dispose();
+      }
     }) as typeof module.emitBinary;
   }
 
@@ -266,319 +248,71 @@ function unwrapHint(expression: Expression): BranchHintCall | null {
   return null;
 }
 
-function injectBranchHints(
-  binary: Uint8Array,
-  module: binaryen.Module,
+function annotateModuleText(
+  text: string,
   functionHintsByInternalName: Map<string, HintRecord[]>,
-): Uint8Array {
-  const importedFunctionCount = countImportedFunctions(binary);
-  const functionOrder: string[] = [];
-  for (let i = 0, n = module.getNumFunctions(); i < n; i++) {
-    const name = getFunctionName(module.getFunctionByIndex(i));
-    functionOrder.push(name ?? "");
-  }
+): string {
+  const lines = text.split("\n");
+  const annotated: string[] = [];
+  let currentFunctionName: string | null = null;
+  let currentHints: HintRecord[] | null = null;
+  let hintIndex = 0;
+  let depth = 0;
+  let functionDepth = 0;
+  let changed = false;
 
-  const conditionalOffsets = collectConditionalOffsets(binary);
-  const functionHints: FunctionHintGroup[] = [];
+  for (const line of lines) {
+    const trimmed = line.trimStart();
 
-  for (let definedIndex = 0; definedIndex < conditionalOffsets.length; definedIndex++) {
-    const internalName = functionOrder[importedFunctionCount + definedIndex];
-    const wanted = functionHintsByInternalName.get(internalName);
-    if (!wanted || wanted.length === 0) continue;
-
-    const available = conditionalOffsets[definedIndex] || [];
-    const matched: ResolvedHint[] = [];
-    const count = Math.min(wanted.length, available.length);
-    for (let i = 0; i < count; i++) {
-      matched.push({
-        offset: available[i],
-        value: wanted[i].value,
-      });
-    }
-    if (matched.length === 0) continue;
-
-    functionHints.push({
-      functionIndex: importedFunctionCount + definedIndex,
-      hints: matched,
-    });
-  }
-
-  if (functionHints.length === 0) return binary;
-
-  const payload = encodeBranchHintPayload(functionHints);
-  const customSection = encodeCustomSection(CUSTOM_SECTION_NAME, payload);
-  return insertCustomSectionBeforeCode(binary, customSection, CUSTOM_SECTION_NAME);
-}
-
-function countImportedFunctions(binary: Uint8Array): number {
-  const sections = parseSections(binary);
-  const importSection = sections.find((section) => section.id === 2);
-  if (!importSection) return 0;
-
-  let offset = importSection.payloadOffset;
-  const end = importSection.end;
-  const countInfo = readU32(binary, offset);
-  offset = countInfo.nextOffset;
-  let functionImports = 0;
-
-  for (let i = 0; i < countInfo.value && offset < end; i++) {
-    const moduleName = readName(binary, offset);
-    offset = moduleName.nextOffset;
-    const fieldName = readName(binary, offset);
-    offset = fieldName.nextOffset;
-    const kind = binary[offset++] as number;
-
-    switch (kind) {
-      case 0:
-        functionImports++;
-        offset = readU32(binary, offset).nextOffset;
-        break;
-      case 1:
-        offset = skipTableType(binary, offset);
-        break;
-      case 2:
-        offset = skipMemoryType(binary, offset);
-        break;
-      case 3:
-        offset = skipGlobalType(binary, offset);
-        break;
-      case 4:
-        offset = skipTagType(binary, offset);
-        break;
-      default:
-        throw new Error(`Unsupported import kind ${kind}`);
-    }
-  }
-
-  return functionImports;
-}
-
-function collectConditionalOffsets(binary: Uint8Array): number[][] {
-  const ast = decode(binary, {
-    dump: false,
-    ignoreCodeSection: false,
-    ignoreDataSection: true,
-  });
-
-  const functions: any[] = [];
-  walk(ast, (node: any) => {
-    if (node?.type === "Func") {
-      functions.push(node);
-    }
-  });
-
-  return functions.map((func) => {
-    const bodySize = readU32(binary, func.loc.start.column as number);
-    const localsOffset = bodySize.nextOffset;
-    const offsets: number[] = [];
-
-    walk(func.body, (node: any) => {
-      if (!node || !node.loc) return;
-      if (node.type === "IfInstruction") {
-        offsets.push((node.loc.start.column as number) - localsOffset - 1);
-      } else if (node.type === "Instr" && node.id === "br_if") {
-        offsets.push((node.loc.start.column as number) - localsOffset);
+    if (currentFunctionName == null) {
+      const funcName = matchFunctionName(trimmed);
+      if (funcName) {
+        currentFunctionName = funcName;
+        currentHints = functionHintsByInternalName.get(funcName.slice(1)) ?? null;
+        hintIndex = 0;
+        functionDepth = depth;
       }
-    });
+    }
 
-    return offsets.filter((offset) => offset >= 0);
-  });
-}
+    if (currentHints && hintIndex < currentHints.length && isHintableInstruction(trimmed)) {
+      annotated.push(
+        `${line.slice(0, line.length - trimmed.length)}(${ANNOTATION_NAME} "${encodeHintValue(currentHints[hintIndex].value)}")`,
+      );
+      hintIndex++;
+      changed = true;
+    }
 
-function walk(node: unknown, visit: (node: unknown) => void): void {
-  if (!node || typeof node !== "object") return;
-  if (Array.isArray(node)) {
-    for (const item of node) walk(item, visit);
-    return;
-  }
+    annotated.push(line);
+    depth += countParensDelta(line);
 
-  visit(node);
-  for (const [key, value] of Object.entries(node)) {
-    if (key === "loc") continue;
-    walk(value, visit);
-  }
-}
-
-function encodeBranchHintPayload(functionHints: FunctionHintGroup[]): Uint8Array {
-  const bytes: number[] = [];
-  writeU32(bytes, functionHints.length);
-
-  for (const { functionIndex, hints } of functionHints) {
-    writeU32(bytes, functionIndex);
-    writeU32(bytes, hints.length);
-    for (const hint of hints) {
-      writeU32(bytes, hint.offset);
-      writeU32(bytes, 1);
-      writeU32(bytes, hint.value);
+    if (currentFunctionName != null && depth <= functionDepth) {
+      currentFunctionName = null;
+      currentHints = null;
+      hintIndex = 0;
     }
   }
 
-  return Uint8Array.from(bytes);
+  return changed ? annotated.join("\n") : text;
 }
 
-function encodeCustomSection(name: string, payload: Uint8Array): Uint8Array {
-  const nameBytes = new TextEncoder().encode(name);
-  const contents: number[] = [];
-  writeU32(contents, nameBytes.length);
-  contents.push(...nameBytes);
-  contents.push(...payload);
-
-  const section: number[] = [];
-  section.push(0);
-  writeU32(section, contents.length);
-  section.push(...contents);
-  return Uint8Array.from(section);
+function matchFunctionName(line: string): string | null {
+  const match = line.match(/^\(func(?:\s+(\$[^\s()]+))?/);
+  return match?.[1] ?? null;
 }
 
-function insertCustomSectionBeforeCode(
-  binary: Uint8Array,
-  customSection: Uint8Array,
-  sectionName: string,
-): Uint8Array {
-  const sections = parseSections(binary);
-  const filtered = sections.filter((section) => {
-    if (section.id !== 0) return true;
-    return readCustomSectionName(binary, section) !== sectionName;
-  });
+function isHintableInstruction(line: string): boolean {
+  return line.startsWith("(if") || line.startsWith("(br_if ");
+}
 
-  const codeSection = filtered.find((section) => section.id === 10);
-  if (!codeSection) {
-    throw new Error("WebAssembly module has no code section");
+function encodeHintValue(value: HintValue): string {
+  return value === 1 ? "\\01" : "\\00";
+}
+
+function countParensDelta(line: string): number {
+  let delta = 0;
+  for (const ch of line) {
+    if (ch === "(") delta++;
+    else if (ch === ")") delta--;
   }
-
-  const output: number[] = [];
-  output.push(...binary.slice(0, 8));
-
-  for (const section of filtered) {
-    if (section.start === codeSection.start) {
-      output.push(...customSection);
-    }
-    output.push(...binary.slice(section.start, section.end));
-  }
-
-  return Uint8Array.from(output);
-}
-
-function parseSections(binary: Uint8Array): SectionInfo[] {
-  const sections: SectionInfo[] = [];
-  let offset = 8;
-
-  while (offset < binary.length) {
-    const start = offset;
-    const id = binary[offset++] as number;
-    const size = readU32(binary, offset);
-    offset = size.nextOffset;
-    const payloadOffset = offset;
-    const end = payloadOffset + size.value;
-    sections.push({
-      id,
-      start,
-      payloadOffset,
-      end,
-    });
-    offset = end;
-  }
-
-  return sections;
-}
-
-function readCustomSectionName(binary: Uint8Array, section: SectionInfo): string {
-  const name = readName(binary, section.payloadOffset);
-  return name.value;
-}
-
-function readName(binary: Uint8Array, offset: number): { value: string; nextOffset: number } {
-  const length = readU32(binary, offset);
-  const start = length.nextOffset;
-  const end = start + length.value;
-  return {
-    value: new TextDecoder().decode(binary.slice(start, end)),
-    nextOffset: end,
-  };
-}
-
-function readU32(binary: Uint8Array, offset: number): U32 {
-  let value = 0;
-  let shift = 0;
-  let current = offset;
-
-  while (true) {
-    const byte = binary[current++] as number;
-    value |= (byte & 0x7f) << shift;
-    if ((byte & 0x80) === 0) {
-      return { value: value >>> 0, nextOffset: current };
-    }
-    shift += 7;
-  }
-}
-
-function skipTableType(binary: Uint8Array, offset: number): number {
-  offset = skipReferenceType(binary, offset);
-  return skipLimits(binary, offset);
-}
-
-function skipMemoryType(binary: Uint8Array, offset: number): number {
-  return skipLimits(binary, offset);
-}
-
-function skipGlobalType(binary: Uint8Array, offset: number): number {
-  offset = skipValueType(binary, offset);
-  return offset + 1;
-}
-
-function skipTagType(binary: Uint8Array, offset: number): number {
-  offset += 1;
-  return readU32(binary, offset).nextOffset;
-}
-
-function skipLimits(binary: Uint8Array, offset: number): number {
-  const flags = binary[offset++] as number;
-  offset = readU32(binary, offset).nextOffset;
-  if (flags & 0x01) {
-    offset = readU32(binary, offset).nextOffset;
-  }
-  if (flags & 0x04) {
-    offset = readU32(binary, offset).nextOffset;
-  }
-  return offset;
-}
-
-function skipReferenceType(binary: Uint8Array, offset: number): number {
-  const type = binary[offset] as number;
-  if (type === 0x63 || type === 0x64) {
-    return offset + 1;
-  }
-  return skipHeapType(binary, offset + 1);
-}
-
-function skipValueType(binary: Uint8Array, offset: number): number {
-  const type = binary[offset] as number;
-  if (
-    type === 0x7f ||
-    type === 0x7e ||
-    type === 0x7d ||
-    type === 0x7c ||
-    type === 0x7b ||
-    type === 0x70 ||
-    type === 0x6f
-  ) {
-    return offset + 1;
-  }
-  return skipReferenceType(binary, offset);
-}
-
-function skipHeapType(binary: Uint8Array, offset: number): number {
-  const type = binary[offset] as number;
-  if (type <= 0x7f) return offset + 1;
-  return readU32(binary, offset).nextOffset;
-}
-
-function writeU32(target: number[], value: number): void {
-  let current = value >>> 0;
-  do {
-    let byte = current & 0x7f;
-    current >>>= 7;
-    if (current !== 0) byte |= 0x80;
-    target.push(byte);
-  } while (current !== 0);
+  return delta;
 }
