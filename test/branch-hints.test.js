@@ -15,6 +15,10 @@ async function compile(source, TransformEntry = LabsTransform, extraArgs = []) {
       new URL("../branch-hinting/index.ts", import.meta.url),
       "utf8",
     ),
+    "branch-hinting/assembly/index.ts": await readFile(
+      new URL("../branch-hinting/assembly/index.ts", import.meta.url),
+      "utf8",
+    ),
   };
   const output = {};
   const result = await asc.main(["input.ts", "--outFile", "out.wasm", ...extraArgs], {
@@ -48,6 +52,10 @@ async function compileWithText(source, TransformEntry = LabsTransform) {
       new URL("../branch-hinting/index.ts", import.meta.url),
       "utf8",
     ),
+    "branch-hinting/assembly/index.ts": await readFile(
+      new URL("../branch-hinting/assembly/index.ts", import.meta.url),
+      "utf8",
+    ),
   };
   const output = {};
   const result = await asc.main(["input.ts", "--outFile", "out.wasm", "--textFile", "out.wat"], {
@@ -71,6 +79,43 @@ async function compileWithText(source, TransformEntry = LabsTransform) {
     wasm: output["out.wasm"],
     wat: output["out.wat"].toString(),
   };
+}
+
+async function compileTextOnly(source, TransformEntry = LabsTransform) {
+  const files = {
+    "input.ts": source,
+    "index.ts": await readFile(
+      new URL("../index.ts", import.meta.url),
+      "utf8",
+    ),
+    "branch-hinting/index.ts": await readFile(
+      new URL("../branch-hinting/index.ts", import.meta.url),
+      "utf8",
+    ),
+    "branch-hinting/assembly/index.ts": await readFile(
+      new URL("../branch-hinting/assembly/index.ts", import.meta.url),
+      "utf8",
+    ),
+  };
+  const output = {};
+  const result = await asc.main(["input.ts", "--textFile", "out.wat"], {
+    readFile(name) {
+      return Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
+    },
+    writeFile(name, contents) {
+      output[name] = contents;
+    },
+    listFiles() {
+      return [];
+    },
+    transforms: [TransformEntry],
+  });
+
+  if (result.error) {
+    throw new Error(result.stderr.toString());
+  }
+
+  return output["out.wat"].toString();
 }
 
 function readU32(bytes, offset) {
@@ -302,6 +347,20 @@ describe("branch hint transform", () => {
     expect(wat).not.toContain("likely");
     expect(wat).not.toContain("unlikely");
     expect(wat).toContain("if");
+  });
+
+  it("annotates .wat output when only text emission is requested", async () => {
+    const wat = await compileTextOnly(`
+      import { likely } from "./branch-hinting";
+
+      export function test(n: i32): i32 {
+        if (likely(n > 0)) return 1;
+        return 0;
+      }
+    `, BranchHintTransform);
+
+    expect(wat).toContain('(@metadata.code.branch_hint "\\01")');
+    expect(wat).not.toContain("likely");
   });
 
   it("encodes hints in spec order and points at if/br_if opcodes", async () => {

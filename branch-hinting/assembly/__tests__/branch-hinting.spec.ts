@@ -1,6 +1,6 @@
 import { describe, expect, test } from "as-test";
-import { likely, unlikely } from "../../index";
-import { likely as featureLikely } from "../../branch-hinting/index";
+import { likely, unlikely } from "../../../index";
+import { likely as featureLikely } from "../index";
 
 describe("branch hinting helpers", () => {
   test("preserve boolean semantics from the root package", () => {

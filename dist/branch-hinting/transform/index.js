@@ -27,10 +27,25 @@ export default class BranchHintTransform extends Transform {
     afterCompile(module) {
         if (this.functionHintsByInternalName.size === 0)
             return;
+        const originalEmitText = module.emitText.bind(module);
+        const originalEmitStackIR = module.emitStackIR?.bind(module);
         const originalEmitBinary = module.emitBinary.bind(module);
+        const getAnnotatedText = () => {
+            const text = originalEmitText();
+            return annotateModuleText(text, this.functionHintsByInternalName);
+        };
+        module.emitText = (() => {
+            return getAnnotatedText();
+        });
+        if (originalEmitStackIR) {
+            module.emitStackIR = () => {
+                const text = originalEmitStackIR();
+                return annotateModuleText(text, this.functionHintsByInternalName);
+            };
+        }
         module.emitBinary = ((...args) => {
-            const text = module.emitText();
-            const annotatedText = annotateModuleText(text, this.functionHintsByInternalName);
+            const annotatedText = getAnnotatedText();
+            const text = originalEmitText();
             if (annotatedText === text) {
                 return originalEmitBinary(...args);
             }
@@ -218,7 +233,12 @@ function matchFunctionName(line) {
     return match?.[1] ?? null;
 }
 function isHintableInstruction(line) {
-    return line.startsWith("(if") || line.startsWith("(br_if ");
+    return (line.startsWith("(if") ||
+        line.startsWith("(br_if ") ||
+        line === "if" ||
+        line.startsWith("if ") ||
+        line === "br_if" ||
+        line.startsWith("br_if "));
 }
 function encodeHintValue(value) {
     return value === 1 ? "\\01" : "\\00";

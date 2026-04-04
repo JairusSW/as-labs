@@ -69,10 +69,32 @@ export default class BranchHintTransform extends Transform {
   afterCompile(module: binaryen.Module): void {
     if (this.functionHintsByInternalName.size === 0) return;
 
+    const originalEmitText = module.emitText.bind(module);
+    const originalEmitStackIR = (module as binaryen.Module & {
+      emitStackIR?: () => string;
+    }).emitStackIR?.bind(module);
     const originalEmitBinary = module.emitBinary.bind(module) as BinaryEmitter;
+    const getAnnotatedText = (): string => {
+      const text = originalEmitText();
+      return annotateModuleText(text, this.functionHintsByInternalName);
+    };
+
+    module.emitText = (() => {
+      return getAnnotatedText();
+    }) as typeof module.emitText;
+
+    if (originalEmitStackIR) {
+      (module as binaryen.Module & {
+        emitStackIR?: () => string;
+      }).emitStackIR = () => {
+        const text = originalEmitStackIR();
+        return annotateModuleText(text, this.functionHintsByInternalName);
+      };
+    }
+
     module.emitBinary = ((...args: unknown[]) => {
-      const text = module.emitText();
-      const annotatedText = annotateModuleText(text, this.functionHintsByInternalName);
+      const annotatedText = getAnnotatedText();
+      const text = originalEmitText();
       if (annotatedText === text) {
         return originalEmitBinary(...args);
       }
@@ -301,7 +323,14 @@ function matchFunctionName(line: string): string | null {
 }
 
 function isHintableInstruction(line: string): boolean {
-  return line.startsWith("(if") || line.startsWith("(br_if ");
+  return (
+    line.startsWith("(if") ||
+    line.startsWith("(br_if ") ||
+    line === "if" ||
+    line.startsWith("if ") ||
+    line === "br_if" ||
+    line.startsWith("br_if ")
+  );
 }
 
 function encodeHintValue(value: HintValue): string {

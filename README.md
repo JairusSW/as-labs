@@ -17,7 +17,6 @@
 - [Debugging](#debugging)
 - [Architecture](#architecture)
 - [Contributing](#contributing)
-- [Who uses it?](#who-uses-it)
 - [License](#license)
 - [Contact](#contact)
 
@@ -162,10 +161,6 @@ The package is intentionally experimental. Contributions should prefer:
 - feature isolation by subpath
 - conservative root-transform behavior
 - tests that validate final wasm output, not just AST rewrites
-
-# Who uses it?
-
-This package is early and experimental. If you are using it, that likely means you are testing proposal support or custom AssemblyScript workflows before they are ready for a more stable package.
 
 ## License
 

@@ -19,10 +19,14 @@
     "branch-hinting"
   ],
   "files": [
-    "branch-hinting",
     "dist",
     "transform",
     "index.ts",
+    "branch-hinting/index.ts",
+    "branch-hinting/package.json",
+    "branch-hinting/README.md",
+    "branch-hinting/assembly/index.ts",
+    "branch-hinting/transform",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
