@@ -1,6 +1,6 @@
 {
   "name": "as-labs",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Experimental AssemblyScript APIs and transforms",
   "type": "module",
   "main": "./dist/transform/index.js",

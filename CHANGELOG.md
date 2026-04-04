@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2026-04-03 - 0.1.2
 
 - Fix branch hint annotation for CLI text output and text-only emission paths
 - Restructure `branch-hinting` AssemblyScript sources under `branch-hinting/assembly`
